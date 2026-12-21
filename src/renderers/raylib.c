@@ -132,7 +132,12 @@ void raylib_post_native_empty_event(void) {
 }
 
 void raylib_file_watcher_wakeup_thread_procedure(void *user_data) {
-    UNUSED(user_data);
+    Editor_Context *context = (Editor_Context *)user_data;
+
+    if (!context) return;
+
+    Editor_Context *previous_context = active_editor_context;
+    active_editor_context            = context;
 
     while (!atomic_load(&raylib_file_watcher_wakeup_stop)) {
         struct pollfd poll_descriptors[3];
@@ -183,30 +188,45 @@ void raylib_file_watcher_wakeup_thread_procedure(void *user_data) {
             break;
         }
 
-        bool posted_wakeup = false;
+        bool posted_wakeup        = false;
+        int cooldown_milliseconds = 0;
 
-        if (wakeup_index >= 0 && (poll_descriptors[wakeup_index].revents & POLLIN) != 0) {
-            raylib_post_native_empty_event();
-            posted_wakeup = true;
+        if (wakeup_index >= 0) {
+            short wakeup_returned_events = poll_descriptors[wakeup_index].revents;
+
+            if ((wakeup_returned_events & POLLIN) != 0) {
+                raylib_post_native_empty_event();
+                posted_wakeup = true;
+            }
+
+            if ((wakeup_returned_events & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                cooldown_milliseconds = 8;
+            }
         }
 
         if (watcher_index >= 0) {
-            short watcher_revents = poll_descriptors[watcher_index].revents;
+            short watcher_returned_events = poll_descriptors[watcher_index].revents;
 
-            if (!posted_wakeup && (watcher_revents & POLLIN) != 0) {
+            if (!posted_wakeup && (watcher_returned_events & POLLIN) != 0) {
                 raylib_post_native_empty_event();
             }
 
-            if ((watcher_revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0 && raylib_file_watcher_stop_pipe[0] >= 0) {
-                struct pollfd cooldown_poll = {
-                    .fd     = raylib_file_watcher_stop_pipe[0],
-                    .events = POLLIN,
-                };
-
-                (void)poll(&cooldown_poll, 1, 250);
+            if ((watcher_returned_events & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                cooldown_milliseconds = 250;
             }
         }
+
+        if (cooldown_milliseconds > 0 && raylib_file_watcher_stop_pipe[0] >= 0) {
+            struct pollfd cooldown_poll = {
+                .fd     = raylib_file_watcher_stop_pipe[0],
+                .events = POLLIN,
+            };
+
+            (void)poll(&cooldown_poll, 1, cooldown_milliseconds);
+        }
     }
+
+    active_editor_context = previous_context;
 }
 
 void raylib_shutdown_native_wakeup(void) {
@@ -237,6 +257,8 @@ void raylib_shutdown_native_wakeup(void) {
 void raylib_initialize_native_wakeup(void) {
     raylib_shutdown_native_wakeup();
 
+    if (!active_editor_context) return;
+
     if (platform_file_watcher_get_poll_descriptor() < 0 && platform_wakeup_get_poll_descriptor() < 0) return;
 
     if (pipe(raylib_file_watcher_stop_pipe) != 0) {
@@ -262,7 +284,7 @@ void raylib_initialize_native_wakeup(void) {
     atomic_store(&raylib_file_watcher_wakeup_stop, false);
 
     raylib_has_native_wakeup          = true;
-    raylib_file_watcher_wakeup_thread = platform_thread_create(raylib_file_watcher_wakeup_thread_procedure, NULL);
+    raylib_file_watcher_wakeup_thread = platform_thread_create(raylib_file_watcher_wakeup_thread_procedure, active_editor_context);
 }
 #else
 void raylib_initialize_native_wakeup(void) {

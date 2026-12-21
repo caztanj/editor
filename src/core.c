@@ -308,13 +308,14 @@ void editor_context_destroy_internal(Editor_Context *context) {
     free_buffer_info_module_resources();
     free_actions_module_resources();
     free_workspace_module_resources();
-    platform_file_watcher_shutdown();
-    platform_wakeup_shutdown();
 
     if (active_renderer != NULL && active_renderer->shutdown != NULL) {
         active_renderer->shutdown();
         active_renderer = NULL;
     }
+
+    platform_file_watcher_shutdown();
+    platform_wakeup_shutdown();
 
     destroy_temporary_storage(context->temporary_storage);
 
