@@ -1,0 +1,413 @@
+.TH EDITOR 1 "2026-12-21" "editor 1" "User Commands"
+.SH NAME
+editor \- text editor
+.SH SYNOPSIS
+.B editor
+.RI [ options ]
+.RB [ \-\- ]
+.RI [ file [ :line [ :column ]]
+|
+.I directory
+.IR ... ]
+.SH DESCRIPTION
+.B editor
+edits UTF\-8 text files using either a terminal renderer or an optional Raylib
+graphical renderer.
+.PP
+A directory argument sets the workspace root.
+If a directory is passed without any file arguments, the file explorer opens
+on startup.
+File arguments that do not exist open as new buffers with that filename.
+Optional 1\-based
+.BI : line
+and
+.BI : line : column
+suffixes move the cursor to that position after opening.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit.
+.TP
+.BR \-v ", " \-\-version
+Print version (\fBeditor version 1\fR) and exit.
+.TP
+.B \-\-terminal
+Use the terminal renderer.
+.TP
+.B \-\-raylib
+Use the Raylib renderer (requires a build compiled with
+.BR \-\-raylib ).
+Falls back to the terminal renderer if initialization fails.
+.TP
+.B \-\-
+Treat remaining arguments as paths.
+.SH USAGE
+.SS Fuzzy Pickers
+.BR Files ,
+.BR Buffers ,
+.BR Actions ,
+.BR "Set Syntax" ,
+and
+.B "Save As"
+filter entries by space\-separated terms matched in any order.
+Matching is case\-insensitive unless the query contains uppercase characters
+(smart\-case), with Latin\-1 case folding.
+.PP
+File picker ranking favors exact filename/stem matches, shallower paths,
+open or recently opened files, and files in the active buffer's directory.
+In
+.BR Files ,
+appending
+.BI : line
+or
+.BI : line : column
+to the query jumps to that position when opening the selected file.
+.B Actions
+matches labels, internal names, and active shortcuts.
+.SS Search
+Available modes:
+.B Find
+(inline bar),
+.B "Find in File"
+(match list),
+.B "Find in Open Buffers" ,
+and
+.BR "Find in Folder" .
+In search dialogs,
+.B Alt+C
+toggles case sensitivity and
+.B Alt+W
+toggles whole\-word matching.
+The
+.B [Aa]
+and
+.B [W]
+badges can also be clicked.
+.SS Keybindings Dialog
+Open via
+.B Settings \-> Keybindings
+or
+.B Actions \-> Edit Keybindings .
+Filter by action name or shortcut.
+.TP
+.B Enter
+Bind a new primary shortcut (or click the shortcut badge).
+.TP
+.B Shift+Enter
+Add an additional shortcut.
+.TP
+.BR Alt+Delete " / " Alt+Backspace
+Unbind the action.
+.TP
+.B Alt+R
+Reset the action to defaults.
+.TP
+.B Esc
+Cancel capture or close the dialog.
+.PP
+Conflicting keys prompt for confirmation before replacing the existing binding.
+Modified actions are marked with
+.B *
+and written to
+.B [keybindings]
+in the settings file.
+With Raylib on Linux, left
+.B Alt
+triggers shortcuts and right
+.B Alt
+.RB ( AltGr )
+is left for text input.
+.SS Multi\-Cursor and Git
+Add cursors with
+.B Alt+Click
+.RB ( Alt / Cmd+Click
+on macOS),
+.B Alt+Shift+Up/Down ,
+or
+.B Ctrl+D
+(next occurrence).
+When
+.B git_indicators
+is enabled, added, modified, and deleted lines appear in the gutter and branch
+status appears in
+.B "Buffer Info"
+.RB ( Alt+I
+or click the status bar).
+Use the
+.B "Next Git Change"
+and
+.B "Previous Git Change"
+actions to navigate hunks.
+.SS Syntax Highlighting
+Language is detected from filename, extension, or shebang line, and can be
+overridden per buffer with
+.BR "Set Syntax / Language" .
+.PP
+Built\-in definitions (43):
+Assembly, C, C++, C#, CMake, CSS, Dart, Diff, Dockerfile, Elixir, GLSL, Go,
+GraphQL, Haskell, HCL, HLSL, HTML, INI, Jai, Java, JavaScript, JSON, Kotlin,
+Lua, Makefile, Markdown, Metal, Objective\-C, OCaml, Odin, PHP, Protobuf,
+Python, Ruby, Rust, Shell, SQL, Swift, TOML, TypeScript, WGSL, YAML, Zig.
+.SH DEFAULT KEYBINDINGS
+Linux/POSIX defaults.
+On macOS,
+.B Cmd
+and
+.B Opt
+are bound alongside or instead of
+.B Ctrl
+and
+.BR Alt .
+.SS Files and Buffers
+.TS
+tab(@);
+l l.
+Ctrl+N@New buffer
+Ctrl+S@Save file
+Ctrl+Shift+S@Save file as
+Ctrl+W@Close buffer
+Ctrl+L@Buffer list
+Ctrl+O@File explorer
+Alt+I@Buffer info
+Ctrl+Q@Quit
+.TE
+.SS Views
+.TS
+tab(@);
+l l.
+Alt+; / Ctrl+;@Split view
+Alt+, / Ctrl+,@Switch view
+.TE
+.SS Search and Navigation
+.TS
+tab(@);
+l l.
+Ctrl+F@Find
+Alt+F / Ctrl+B@Find in file
+Alt+Shift+F / Ctrl+Shift+F@Find in folder
+Ctrl+G@Go to line
+Alt+M@Jump to matching bracket
+Alt+Left / Alt+Right@Token left / right
+Home / End@Start / end of line
+Ctrl+Home / Ctrl+End@Start / end of file
+PageUp / PageDown@Page up / down
+.TE
+.SS Editing and Multi\-Cursor
+.TS
+tab(@);
+l l.
+Ctrl+Z@Undo
+Ctrl+R / Ctrl+Y / Ctrl+Shift+Z@Redo
+Ctrl+C / Ctrl+X / Ctrl+V@Copy / cut / paste
+Ctrl+A@Select all
+Ctrl+D@Select word / next occurrence
+Ctrl+Shift+D@Duplicate line or selection
+Ctrl+Shift+K@Delete line
+Ctrl+Enter / Alt+Enter@Insert line below
+Tab / Shift+Tab@Indent / unindent
+Ctrl+/ or Ctrl+\(aq@Toggle comment
+Alt+Up / Alt+Down@Move line(s) up / down
+Alt+Shift+Up / Alt+Shift+Down@Add cursor above / below
+Alt+Shift+Left / Right@Select token left / right
+Alt+Backspace@Delete token left
+Ctrl+Delete / Alt+Delete@Delete token right
+Esc@Clear selection / close dialog
+.TE
+.SS UI and Settings
+.TS
+tab(@);
+l l.
+Ctrl+P / Alt+X@Actions
+Ctrl+Shift+P@Settings
+Ctrl++ / Ctrl+=@Zoom in (Raylib)
+Ctrl+\-@Zoom out (Raylib)
+Ctrl+0@Reset zoom (Raylib)
+.TE
+.SH CONFIGURATION
+Settings are stored as
+.IB key " = " value
+lines in
+.I settings
+under the configuration directory.
+Lines starting with
+.B #
+are ignored.
+Saves are atomic.
+.SS Settings
+.TP
+.BR line_numbers " (\fBtrue\fR|\fBfalse\fR, default: \fBfalse\fR)"
+Show line numbers in the gutter.
+.TP
+.BR line_wrap " (\fBtrue\fR|\fBfalse\fR, default: \fBfalse\fR)"
+Wrap long lines to viewport width.
+.TP
+.BR syntax_highlighting " (\fBtrue\fR|\fBfalse\fR, default: \fBtrue\fR)"
+Enable syntax highlighting.
+.TP
+.BR highlight_current_line " (\fBtrue\fR|\fBfalse\fR, default: \fBtrue\fR)"
+Highlight the line containing the primary cursor.
+.TP
+.BR highlight_matching_brackets " (\fBtrue\fR|\fBfalse\fR, default: \fBtrue\fR)"
+Highlight matching brackets near the cursor.
+.TP
+.BR git_indicators " (\fBtrue\fR|\fBfalse\fR, default: \fBtrue\fR)"
+Show Git diff marks in the gutter and status in
+.BR "Buffer Info" .
+.TP
+.BR indent_guides " (\fBtrue\fR|\fBfalse\fR, default: \fBtrue\fR)"
+Draw vertical indentation guides.
+.TP
+.BR insert_spaces " (\fBtrue\fR|\fBfalse\fR, default: \fBfalse\fR)"
+Insert spaces instead of tabs.
+.TP
+.BR tab_width " (\fB1\fR\(en\fB16\fR, default: \fB4\fR)"
+Tab display width and default indent step.
+.TP
+.BR font_size " (\fB10\fR\(en\fB40\fR, default: \fB18\fR)"
+Pixel font size for Raylib.
+Hidden when the active renderer does not support font sizing.
+.TP
+.BR detect_indentation " (\fBtrue\fR|\fBfalse\fR, default: \fBtrue\fR)"
+Detect tabs/spaces and indent width when opening a file.
+.TP
+.BR trim_trailing_whitespace_on_save " (default: \fBexcept_cursor_line\fR)"
+Values:
+.BR except_cursor_line ,
+.BR all_lines ,
+.BR off .
+.TP
+.BR theme " (default: \fBdefault\fR)"
+Values:
+.BR default ,
+.BR gruber_darker ,
+.BR catppuccin_mocha ,
+.BR tokyo_night ,
+.BR gruvbox_dark ,
+.BR nord ,
+.BR rose_pine ,
+.BR kanagawa ,
+.BR one_dark ,
+.BR dracula ,
+.BR catppuccin_latte ,
+.BR solarized_light ,
+.BR gruvbox_light ,
+.BR github_light .
+.SS Keybindings Section
+Only actions that differ from built\-in defaults are written under
+.BR [keybindings] .
+Each line maps an action name to one or more space\-separated shortcuts
+(trailing commas accepted), or
+.B none
+to unbind:
+.PP
+.RS
+.nf
+[keybindings]
+save = Ctrl+S
+toggle_comment = Ctrl+/ Ctrl+\(aq
+split_view = none
+open_file_explorer = F2 Ctrl+O
+.fi
+.RE
+.PP
+Modifiers:
+.B Ctrl
+.RB ( Control ),
+.B Alt
+.RB ( Opt / Option ),
+.BR Shift ,
+.B Cmd
+.RB ( Command / Super ).
+Named keys:
+.BR Enter ,
+.BR Return ,
+.BR Tab ,
+.BR Backspace ,
+.BR Delete ,
+.BR Esc ,
+.BR Escape ,
+.BR Space ,
+.BR Home ,
+.BR End ,
+.BR PageUp ,
+.BR PageDown ,
+.BR Up ,
+.BR Down ,
+.BR Left ,
+.BR Right ,
+.BR F1 \(en F12 ,
+and printable ASCII characters.
+If
+.I settings
+has no
+.B [keybindings]
+section, a legacy
+.I keybindings
+file in the configuration directory is read instead.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/editor/settings
+Configuration and
+.B [keybindings]
+section.
+Defaults to
+.I ~/.config/editor/settings
+(Linux) or
+.I ~/Library/Application Support/editor/settings
+(macOS).
+.TP
+.I $XDG_CONFIG_HOME/editor/keybindings
+Legacy fallback read when
+.I settings
+lacks
+.BR [keybindings] .
+.TP
+.I $XDG_CACHE_HOME/editor/sessions/*.session
+Per\-workspace session files (open buffers, views, cursor positions, scroll
+offsets).
+Defaults to
+.I ~/.cache/editor/sessions/
+(Linux) or
+.I ~/Library/Caches/editor/sessions/
+(macOS).
+.SH ENVIRONMENT
+.TP
+.B XDG_CONFIG_HOME
+Base directory for configuration files.
+.TP
+.B XDG_CACHE_HOME
+Base directory for session files.
+.TP
+.B HOME
+Fallback when XDG variables are unset.
+.TP
+.BR DISPLAY ", " WAYLAND_DISPLAY
+Checked on Linux to detect a display server for Raylib.
+.TP
+.BR SSH_CONNECTION ", " SSH_TTY
+Used to detect remote terminal sessions.
+.TP
+.B PATH
+Searched for external commands such as
+.BR git .
+.SH EXIT STATUS
+.TP
+.B 0
+Normal exit,
+.BR \-\-help ,
+or
+.BR \-\-version .
+.TP
+.B 1
+Invalid arguments, unavailable
+.BR \-\-raylib ,
+or renderer initialization failure.
+.SH EXAMPLES
+.EX
+editor main.c
+editor main.c:42:8
+editor .
+editor \-\-raylib main.c
+editor \-\- \-file.txt
+man ./man/man1/editor.1
+.EE

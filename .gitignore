@@ -1,0 +1,7 @@
+build_debug/
+build_release/
+bindings/jai/linux/
+bindings/jai/macos/
+bindings/jai/.build/
+bindings/jai/examples/.build/
+bindings/jai/examples/smoke_test
