@@ -515,6 +515,8 @@ void collect_buffer_info(Buffer *buffer, View_Buffer_State *view_state, Buffer_I
         snprintf(output_info->status_text, sizeof(output_info->status_text), "%s", buffer->dirty ? "Modified, deleted on disk" : "Deleted on disk");
     } else if (buffer->externally_modified) {
         snprintf(output_info->status_text, sizeof(output_info->status_text), "%s", buffer->dirty ? "Modified, also modified on disk" : "Saved, modified on disk");
+    } else if (!buffer->has_disk_state) {
+        snprintf(output_info->status_text, sizeof(output_info->status_text), "%s", buffer->dirty ? "Modified (new file)" : "Unsaved (new file)");
     } else {
         snprintf(output_info->status_text, sizeof(output_info->status_text), "%s", buffer->dirty ? "Modified" : "Saved");
     }

@@ -1611,8 +1611,13 @@ bool check_buffer_external_disk_state(Buffer *buffer) {
     Platform_File_Info file_information = platform_get_file_info(cstring);
 
     if (!file_information.exists) {
-        if (!buffer->has_disk_state && buffer->deleted_on_disk) {
-            return false;
+        if (!buffer->has_disk_state) {
+            bool state_changed = buffer->deleted_on_disk || buffer->externally_modified;
+
+            buffer->deleted_on_disk     = false;
+            buffer->externally_modified = false;
+
+            return state_changed;
         }
 
         bool state_changed = !buffer->deleted_on_disk || buffer->externally_modified || !buffer->dirty;
