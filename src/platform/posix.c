@@ -452,6 +452,159 @@ Platform_Read_Result platform_terminal_read_byte(u8 *output_byte, int timeout_mi
 
     return PLATFORM_READ_EOF_OR_ERROR;
 }
+
+static void posix_write_all_to_descriptor(int file_descriptor, const u8 *bytes, size_t byte_count) {
+    size_t written_total = 0;
+
+    while (written_total < byte_count) {
+        ssize_t written = write(file_descriptor, bytes + written_total, byte_count - written_total);
+
+        if (written > 0) {
+            written_total += (size_t)written;
+            continue;
+        }
+
+        if (written == -1 && errno == EINTR) {
+            continue;
+        }
+
+        break;
+    }
+}
+
+Platform_Detach_Begin_Result platform_detach_begin(Platform_Detach_Handle *output_handle) {
+    if (!output_handle) return PLATFORM_DETACH_FAILED;
+
+    *output_handle = (Platform_Detach_Handle) {
+        .status_write_file_descriptor = -1,
+        .active                       = false,
+    };
+
+    int status_pipe[2] = { -1, -1 };
+
+    if (!posix_create_cloexec_pipe(status_pipe)) {
+        fprintf(stderr, "Error: failed to create detach status pipe: %s\n", strerror(errno));
+        return PLATFORM_DETACH_FAILED;
+    }
+
+    pid_t process_id = fork();
+
+    if (process_id < 0) {
+        int saved_errno = errno;
+
+        posix_close_pipe_descriptors(status_pipe);
+        fprintf(stderr, "Error: failed to detach process: %s\n", strerror(saved_errno));
+
+        return PLATFORM_DETACH_FAILED;
+    }
+
+    if (process_id > 0) {
+        close(status_pipe[1]);
+
+        u8 response[512];
+        size_t bytes_received = 0;
+
+        while (bytes_received < sizeof(response)) {
+            ssize_t bytes_read = read(status_pipe[0], response + bytes_received, sizeof(response) - bytes_received);
+
+            if (bytes_read > 0) {
+                bytes_received += (size_t)bytes_read;
+                continue;
+            }
+
+            if (bytes_read == -1 && errno == EINTR) {
+                continue;
+            }
+
+            break;
+        }
+
+        close(status_pipe[0]);
+
+        if (bytes_received >= 1 && response[0] == 0) {
+            return PLATFORM_DETACH_PARENT_OK;
+        }
+
+        int child_status = 0;
+
+        while (waitpid(process_id, &child_status, 0) == -1 && errno == EINTR) {
+        }
+
+        if (bytes_received > 1) {
+            size_t message_length = bytes_received - 1;
+
+            fwrite(response + 1, 1, message_length, stderr);
+
+            if (response[bytes_received - 1] != '\n') {
+                fputc('\n', stderr);
+            }
+        } else {
+            fprintf(stderr, "Error: detached process exited before initializing window\n");
+        }
+
+        return PLATFORM_DETACH_PARENT_ERROR;
+    }
+
+    close(status_pipe[0]);
+
+    (void)setsid();
+
+    struct sigaction action = { 0 };
+
+    action.sa_handler = SIG_IGN;
+
+    sigemptyset(&action.sa_mask);
+
+    action.sa_flags = 0;
+
+    sigaction(SIGHUP, &action, NULL);
+
+    output_handle->status_write_file_descriptor = status_pipe[1];
+    output_handle->active                       = true;
+
+    return PLATFORM_DETACH_CHILD;
+}
+
+void platform_detach_complete(Platform_Detach_Handle *handle) {
+    if (!handle || !handle->active) return;
+
+    int null_file_descriptor = open("/dev/null", O_RDWR);
+
+    if (null_file_descriptor >= 0) {
+        dup2(null_file_descriptor, STDIN_FILENO);
+        dup2(null_file_descriptor, STDOUT_FILENO);
+        dup2(null_file_descriptor, STDERR_FILENO);
+
+        if (null_file_descriptor > STDERR_FILENO) {
+            close(null_file_descriptor);
+        }
+    }
+
+    u8 ok_byte = 0;
+
+    posix_write_all_to_descriptor(handle->status_write_file_descriptor, &ok_byte, 1);
+    close(handle->status_write_file_descriptor);
+
+    handle->status_write_file_descriptor = -1;
+    handle->active                       = false;
+}
+
+void platform_detach_fail(Platform_Detach_Handle *handle, const char *error_message) {
+    if (!handle || !handle->active) return;
+
+    u8 error_byte = 1;
+
+    posix_write_all_to_descriptor(handle->status_write_file_descriptor, &error_byte, 1);
+
+    if (error_message && error_message[0] != '\0') {
+        posix_write_all_to_descriptor(handle->status_write_file_descriptor, (const u8 *)error_message, strlen(error_message));
+    }
+
+    close(handle->status_write_file_descriptor);
+
+    handle->status_write_file_descriptor = -1;
+    handle->active                       = false;
+}
 #endif
 
 u64 platform_get_time_milliseconds(void) {
@@ -759,6 +912,16 @@ char *platform_get_cache_directory(Allocator allocator) {
 #endif
 }
 
+String platform_get_home_directory(Allocator allocator) {
+    const char *home = getenv("HOME");
+
+    if (!home || home[0] == '\0') {
+        return (String) { 0 };
+    }
+
+    return string_clone_with_allocator(string_from_constant_cstring(home), allocator);
+}
+
 String platform_get_current_working_directory(Allocator allocator) {
     char buffer[4096];
 
@@ -767,6 +930,12 @@ String platform_get_current_working_directory(Allocator allocator) {
     }
 
     return string_clone_with_allocator(string_from_constant_cstring(buffer), allocator);
+}
+
+bool platform_set_current_working_directory(const char *path) {
+    if (!path || path[0] == '\0') return false;
+
+    return chdir(path) == 0;
 }
 
 String platform_resolve_canonical_path(String path, Allocator allocator) {

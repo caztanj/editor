@@ -64,6 +64,7 @@ editor [options] [--] [file[:line[:column]] | directory ...]
 - `-v`, `--version`: print version and exit
 - `--terminal`: use the terminal renderer
 - `--raylib`: use the Raylib renderer (falls back to terminal on failure)
+- `--detached`: detach from the terminal (only valid with `--raylib`; fails without falling back to terminal)
 - `--`: treat remaining arguments as paths
 
 See the manual page for keybindings, settings keys, and dialog controls:

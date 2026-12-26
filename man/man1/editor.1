@@ -39,6 +39,16 @@ Use the Raylib renderer (requires a build compiled with
 .BR \-\-raylib ).
 Falls back to the terminal renderer if initialization fails.
 .TP
+.B \-\-detached
+Detach from the terminal and run as a standalone graphical application.
+Only valid together with
+.BR \-\-raylib .
+If Raylib initialization fails, prints an error to stderr and exits with
+status 1 without falling back to the terminal renderer.
+Disables switching back to the terminal renderer and enables the
+.B "Open Folder"
+dialog.
+.TP
 .B \-\-
 Treat remaining arguments as paths.
 .SH USAGE
@@ -168,6 +178,7 @@ Ctrl+Shift+S@Save file as
 Ctrl+W@Close buffer
 Ctrl+L@Buffer list
 Ctrl+O@File explorer
+Ctrl+Shift+O@Open folder (\-\-detached only)
 Alt+I@Buffer info
 Ctrl+Q@Quit
 .TE

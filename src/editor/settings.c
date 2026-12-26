@@ -120,7 +120,7 @@ bool is_setting_visible(const Setting_Descriptor *descriptor) {
         return false;
     }
 
-    if (descriptor->type == SETTING_RENDERER && get_renderer_count() <= 1) {
+    if (descriptor->type == SETTING_RENDERER && (active_editor_context->detached_mode || get_renderer_count() <= 1)) {
         return false;
     }
 
@@ -572,6 +572,8 @@ void adjust_setting(int index, int delta) {
         changed = (next_value != *value);
         *value  = next_value;
     } else if (descriptor->type == SETTING_RENDERER) {
+        if (active_editor_context->detached_mode) return;
+
         int count = get_renderer_count();
 
         if (count > 1) {
@@ -624,6 +626,8 @@ void toggle_setting(int index) {
         changed        = (next_value != *value);
         *value         = next_value;
     } else if (descriptor->type == SETTING_RENDERER) {
+        if (active_editor_context->detached_mode) return;
+
         int count = get_renderer_count();
 
         if (count > 1) {

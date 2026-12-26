@@ -230,6 +230,15 @@ void set_active_dialog_layout(int start_x, int start_y, int width, int height, i
     };
 }
 
+void reset_cached_search_display_metrics(void) {
+    cached_find_in_buffers_location_width      = 0;
+    cached_find_in_buffers_match_count         = -1;
+    cached_find_in_buffers_maximum_width_limit = -1;
+    cached_find_in_folder_location_width       = 0;
+    cached_find_in_folder_match_count          = -1;
+    cached_find_in_folder_maximum_width_limit  = -1;
+}
+
 Dialog_Scroll_State *get_active_dialog_scroll_state(void) {
     switch (editor_mode) {
         case MODE_SETTINGS:        return &settings_dialog_scroll;
@@ -238,6 +247,7 @@ Dialog_Scroll_State *get_active_dialog_scroll_state(void) {
         case MODE_KEYBINDINGS:     return &keybindings_dialog_scroll;
         case MODE_SET_SYNTAX:      return &set_syntax_dialog_scroll;
         case MODE_FILE_EXPLORER:   return &file_explorer_scroll;
+        case MODE_OPEN_FOLDER:     return &folder_dialog_scroll;
         case MODE_SAVE_AS:         return &save_as_scroll;
         case MODE_FIND_LIST:
         case MODE_FIND_IN_BUFFERS: return &search_list_scroll;
@@ -1726,6 +1736,10 @@ void render_confirm_dialog(Draw_Command_Buffer *command_buffer, const char *prom
 
 void render_quit_dialog(Draw_Command_Buffer *command_buffer) {
     render_confirm_dialog(command_buffer, "Save changes before quitting?", "Save?", true);
+}
+
+void render_confirm_open_folder_dialog(Draw_Command_Buffer *command_buffer) {
+    render_confirm_dialog(command_buffer, "Save changes before opening folder?", "Save?", true);
 }
 
 void render_close_buffer_dialog(Draw_Command_Buffer *command_buffer) {
@@ -3569,6 +3583,178 @@ void render_file_explorer_dialog(Draw_Command_Buffer *command_buffer, int *outpu
     render_centered_text(command_buffer, start_x + 1, start_y + box_height - 2, inner_width, RENDER_STYLE_DIALOG_MUTED, "Arrows: Navigate   Enter: Open   Esc: Close");
 }
 
+String left_truncate_utf8_temporary(String text, int maximum_columns) {
+    if (maximum_columns <= 0) {
+        return (String) { 0 };
+    }
+
+    int total_columns = count_utf8_display_columns(text, 0, text.count);
+
+    if (total_columns <= maximum_columns) {
+        return text;
+    }
+
+    if (maximum_columns <= 3) {
+        return slice(string_from_constant_cstring("..."), 0, maximum_columns);
+    }
+
+    int target_columns  = maximum_columns - 3;
+    int skipped_columns = 0;
+    int start_byte      = 0;
+
+    while (start_byte < text.count && total_columns - skipped_columns > target_columns) {
+        int span = utf8_character_byte_count(text, start_byte);
+
+        if (span <= 0) {
+            span = 1;
+        }
+
+        skipped_columns += utf8_character_display_width(text, start_byte, span);
+        start_byte      += span;
+    }
+
+    String remainder = slice(text, start_byte, text.count - start_byte);
+    String result    = string_new_with_capacity_and_allocator(3 + remainder.count, temporary_allocator);
+
+    string_append_cstring(&result, "...");
+    string_append(&result, remainder);
+
+    return result;
+}
+
+void render_open_folder_dialog(Draw_Command_Buffer *command_buffer, int *output_cursor_x, int *output_cursor_y) {
+    String current_directory = (folder_dialog_display_directory.count > 0) ? folder_dialog_display_directory : folder_dialog_directory;
+    String display_directory = format_directory_for_display_temporary(current_directory);
+    int maximum_path_columns = MAX(12, get_dialog_width(48) - 30);
+    String truncated_path    = left_truncate_utf8_temporary(display_directory, maximum_path_columns);
+    String title_string      = string_new_with_capacity_and_allocator(32 + truncated_path.count, temporary_allocator);
+
+    string_append_cstring(&title_string, "Open Folder \xe2\x80\x94 ");
+    string_append(&title_string, truncated_path);
+
+    char *title_cstring = to_cstring_with_allocator(title_string, temporary_allocator);
+
+    List_Dialog_Geometry geometry = { 0 };
+
+    if (!begin_list_dialog_frame(command_buffer, title_cstring, NULL, " Folder: ", NULL, "Type to filter folders or enter path...", &folder_dialog_text_input, folder_dialog_entries.count, &folder_dialog_index, &folder_dialog_scroll, true, &geometry, output_cursor_x, output_cursor_y)) {
+        return;
+    }
+
+    int start_x            = geometry.start_x;
+    int start_y            = geometry.start_y;
+    int box_width          = geometry.box_width;
+    int box_height         = geometry.box_height;
+    int inner_width        = geometry.inner_width;
+    int list_start_y       = geometry.list_start_y;
+    int viewport_rows      = geometry.viewport_rows;
+    int first_item_index   = geometry.first_item_index;
+    int draw_row_count     = geometry.draw_row_count;
+    float32 sub_row_offset = geometry.sub_row_offset;
+
+    String filter = { 0 };
+
+    parse_folder_dialog_query(folder_dialog_query, NULL, &filter, NULL, NULL);
+
+    if (folder_dialog_entries.count == 0) {
+        const char *empty_message = "(empty folder)";
+
+        if (!folder_dialog_directory_readable) {
+            empty_message = "(directory not found)";
+        } else if (filter.count > 0) {
+            empty_message = "(no matching folders)";
+        }
+
+        push_cstring_command(command_buffer, start_x + 4, list_start_y, RENDER_STYLE_DIALOG_MUTED, empty_message);
+    } else {
+        push_begin_scroll_region_command(command_buffer, start_x + 1, list_start_y, inner_width, viewport_rows, RENDER_STYLE_DIALOG_BACKGROUND, sub_row_offset);
+
+        for (int row = 0; row < draw_row_count; row++) {
+            int list_index               = first_item_index + row;
+            Folder_Dialog_Entry *entry   = &folder_dialog_entries.data[list_index];
+            bool selected                = (list_index == folder_dialog_index);
+            int row_y                    = list_start_y + row;
+            Render_Style row_style       = selected ? RENDER_STYLE_DIALOG_SELECTED : RENDER_STYLE_DIALOG_BACKGROUND;
+            Render_Style directory_style = selected ? RENDER_STYLE_DIALOG_SELECTED : RENDER_STYLE_DIALOG_TITLE;
+            Render_Style hint_style      = selected ? RENDER_STYLE_DIALOG_SELECTED : RENDER_STYLE_DIALOG_MUTED;
+            const int marker_columns     = 3;
+            const char *marker           = selected ? " \xe2\x96\xb8 " : "   ";
+
+            if (selected) {
+                push_dialog_selected_row_command(command_buffer, start_x + 1, row_y, inner_width, RENDER_STYLE_DIALOG_SELECTED);
+            }
+
+            push_cstring_command(command_buffer, start_x + 1, row_y, row_style, marker);
+
+            int available_columns = MAX(0, inner_width - marker_columns - 1);
+            int cursor_column_x   = start_x + 1 + marker_columns;
+
+            if (entry->kind == FOLDER_DIALOG_ENTRY_CURRENT || entry->kind == FOLDER_DIALOG_ENTRY_PARENT) {
+                const char *entry_text = (entry->kind == FOLDER_DIALOG_ENTRY_CURRENT) ? "./" : "../";
+                const char *hint_text  = (entry->kind == FOLDER_DIALOG_ENTRY_CURRENT) ? "  (open current folder)" : "  (parent folder)";
+                int entry_columns      = 2 + (entry->kind == FOLDER_DIALOG_ENTRY_PARENT ? 1 : 0);
+
+                if (available_columns >= entry_columns) {
+                    push_cstring_command(command_buffer, cursor_column_x, row_y, directory_style, entry_text);
+                    cursor_column_x   += entry_columns;
+                    available_columns -= entry_columns;
+                }
+
+                if (available_columns > 0) {
+                    String hint_string  = string_from_constant_cstring((char *)hint_text);
+                    int written_columns = 0;
+                    String visible_hint = string_new_with_capacity_and_allocator(available_columns + 8, temporary_allocator);
+
+                    append_truncated_utf8_text(&visible_hint, hint_string, 0, available_columns, &written_columns);
+                    push_temporary_text_command(command_buffer, cursor_column_x, row_y, hint_style, visible_hint);
+                }
+
+                continue;
+            }
+
+            if (available_columns >= 2) {
+                push_cstring_command(command_buffer, cursor_column_x, row_y, directory_style, "\xe2\x96\xb8 ");
+                cursor_column_x   += 2;
+                available_columns -= 2;
+            } else {
+                available_columns = 0;
+            }
+
+            if (available_columns > 0) {
+                String entry_label = string_new_with_capacity_and_allocator(entry->name.count + 2, temporary_allocator);
+
+                string_append(&entry_label, entry->name);
+                string_append_byte(&entry_label, '/');
+
+                if (filter.count > 0) {
+                    Fuzzy_Match_Positions positions = { 0 };
+
+                    fuzzy_match_file_path_with_positions(entry_label, entry->name, filter, NULL, &positions);
+                    render_fuzzy_highlighted_file_path(command_buffer, cursor_column_x, row_y, available_columns, entry_label, RENDER_STYLE_DIALOG_MUTED, RENDER_STYLE_DIALOG_BACKGROUND, RENDER_STYLE_DIALOG_TITLE, row_style, &positions);
+                } else {
+                    int written_columns = 0;
+                    String visible_name = string_new_with_capacity_and_allocator(available_columns + 8, temporary_allocator);
+
+                    append_truncated_utf8_text(&visible_name, entry_label, 0, available_columns, &written_columns);
+                    push_temporary_text_command(command_buffer, cursor_column_x, row_y, directory_style, visible_name);
+                }
+            }
+        }
+
+        push_end_scroll_region_command(command_buffer);
+    }
+
+    if (folder_dialog_entries.count > viewport_rows) {
+        render_dialog_scrollbar(command_buffer, start_x + box_width - 1, list_start_y, viewport_rows, folder_dialog_entries.count, folder_dialog_scroll.position);
+    }
+
+    if (folder_dialog_error.count > 0) {
+        char *error_cstring = to_cstring_with_allocator(folder_dialog_error, temporary_allocator);
+        render_centered_text(command_buffer, start_x + 1, start_y + box_height - 2, inner_width, RENDER_STYLE_DIALOG_TITLE, error_cstring);
+    } else {
+        render_centered_text(command_buffer, start_x + 1, start_y + box_height - 2, inner_width, RENDER_STYLE_DIALOG_MUTED, "Right/Left: Browse   Enter: Open   Esc: Close");
+    }
+}
+
 void render_find_in_folder_dialog(Draw_Command_Buffer *command_buffer, int *output_cursor_x, int *output_cursor_y) {
     bool has_matches        = (search_query.count > 0 && folder_search_matches.count > 0);
     int displayed_count     = has_matches ? folder_search_matches.count : 0;
@@ -3770,6 +3956,9 @@ Draw_Command_Buffer build_frame_draw_commands(void) {
     if (editor_mode == MODE_CONFIRM_QUIT) {
         render_quit_dialog(&command_buffer);
         push_cursor_command(&command_buffer, 0, 0, false);
+    } else if (editor_mode == MODE_CONFIRM_OPEN_FOLDER) {
+        render_confirm_open_folder_dialog(&command_buffer);
+        push_cursor_command(&command_buffer, 0, 0, false);
     } else if (editor_mode == MODE_CONFIRM_CLOSE) {
         render_close_buffer_dialog(&command_buffer);
         push_cursor_command(&command_buffer, 0, 0, false);
@@ -3805,6 +3994,8 @@ Draw_Command_Buffer build_frame_draw_commands(void) {
             render_buffer_list_dialog(&command_buffer, &cursor_x, &cursor_y);
         } else if (editor_mode == MODE_FILE_EXPLORER) {
             render_file_explorer_dialog(&command_buffer, &cursor_x, &cursor_y);
+        } else if (editor_mode == MODE_OPEN_FOLDER) {
+            render_open_folder_dialog(&command_buffer, &cursor_x, &cursor_y);
         } else if (editor_mode == MODE_SAVE_AS) {
             render_save_as_dialog(&command_buffer, &cursor_x, &cursor_y);
         } else if (editor_mode == MODE_ACTIONS) {

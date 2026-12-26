@@ -104,6 +104,36 @@ void confirm_quit_with_choice(Quit_Choice choice) {
     }
 }
 
+void confirm_open_folder_with_choice(Quit_Choice choice) {
+    switch (choice) {
+        case QUIT_CHOICE_SAVE: {
+            Buffer *active = get_current_buffer();
+
+            if (active->filename.count == 0) {
+                open_save_as_dialog(SAVE_AS_ACTION_OPEN_FOLDER, false);
+            } else if (open_external_change_dialog_if_needed(active, SAVE_AS_ACTION_OPEN_FOLDER)) {
+                return;
+            } else if (save()) {
+                advance_open_folder_dialog_or_finish();
+            } else {
+                cancel_pending_open_folder();
+                open_single_save_error_dialog(active, last_save_error_number);
+            }
+        } break;
+
+        case QUIT_CHOICE_DISCARD: {
+            Buffer *active                 = get_current_buffer();
+            active->quit_discard_confirmed = true;
+            advance_open_folder_dialog_or_finish();
+        } break;
+
+        case QUIT_CHOICE_CANCEL:
+        default: {
+            cancel_pending_open_folder();
+        } break;
+    }
+}
+
 void confirm_close_with_choice(Quit_Choice choice) {
     switch (choice) {
         case QUIT_CHOICE_SAVE: {
@@ -413,6 +443,16 @@ void process_confirm_dialog_input(int key, void (*confirm_callback)(Quit_Choice)
 
 void process_confirm_quit_input(int key) {
     process_confirm_dialog_input(key, confirm_quit_with_choice, ACTION_QUIT);
+}
+
+void process_confirm_open_folder_input(int key) {
+    if (key_triggers_action(key, ACTION_QUIT)) {
+        cancel_pending_open_folder();
+        request_quit();
+        return;
+    }
+
+    process_confirm_dialog_input(key, confirm_open_folder_with_choice, ACTION_OPEN_FOLDER);
 }
 
 void process_confirm_close_input(int key) {
@@ -856,6 +896,49 @@ void process_file_explorer_input(int key) {
 
     if (process_text_input_key(&file_explorer_text_input, key, false, &text_changed) && text_changed) {
         rebuild_file_explorer_filtered_entries();
+    }
+}
+
+void process_open_folder_input(int key) {
+    if (process_list_dialog_navigation_key(key, ACTION_OPEN_FOLDER, true, true, folder_dialog_move_selection, folder_dialog_activate_selected, close_folder_dialog)) {
+        return;
+    }
+
+    switch (key) {
+        case ARROW_RIGHT:
+            if (folder_dialog_query.count == 0 || (!folder_dialog_text_input.has_selection && folder_dialog_text_input.cursor_x >= folder_dialog_query.count)) {
+                folder_dialog_navigate_into_selected();
+                return;
+            }
+
+            break;
+
+        case ARROW_LEFT:
+            if (folder_dialog_query.count == 0 || (!folder_dialog_text_input.has_selection && folder_dialog_text_input.cursor_x == 0)) {
+                folder_dialog_navigate_up();
+                return;
+            }
+
+            break;
+
+        case BACKSPACE:
+            if (folder_dialog_query.count == 0) {
+                folder_dialog_navigate_up();
+                return;
+            }
+
+            break;
+
+        case '\t':
+            folder_dialog_navigate_into_selected();
+            return;
+    }
+
+    bool text_changed = false;
+
+    if (process_text_input_key(&folder_dialog_text_input, key, false, &text_changed) && text_changed) {
+        folder_dialog_error.count = 0;
+        rebuild_folder_dialog_entries((String) { 0 });
     }
 }
 
@@ -1396,6 +1479,10 @@ void process_dialog_mouse_input(Mouse_Event event) {
             process_confirm_dialog_mouse_input(event, confirm_quit_with_choice);
             return;
 
+        case MODE_CONFIRM_OPEN_FOLDER:
+            process_confirm_dialog_mouse_input(event, confirm_open_folder_with_choice);
+            return;
+
         case MODE_CONFIRM_CLOSE:
             process_confirm_dialog_mouse_input(event, confirm_close_with_choice);
             return;
@@ -1510,6 +1597,22 @@ void process_dialog_mouse_input(Mouse_Event event) {
                 if (clicked_index >= 0 && clicked_index < get_file_explorer_entry_count()) {
                     file_explorer_index = clicked_index;
                     file_explorer_activate_selected();
+                }
+            }
+            return;
+
+        case MODE_OPEN_FOLDER:
+            if (event.kind == MOUSE_EVENT_PRESS && event.button == MOUSE_BUTTON_LEFT) {
+                if (active_dialog_layout.visible && !point_in_dialog_layout(event.x, event.y)) {
+                    close_folder_dialog();
+                    return;
+                }
+
+                int clicked_index = dialog_list_index_at(event);
+
+                if (clicked_index >= 0 && clicked_index < folder_dialog_entries.count) {
+                    folder_dialog_index = clicked_index;
+                    folder_dialog_activate_selected();
                 }
             }
             return;
@@ -2121,6 +2224,13 @@ void process_bracketed_paste_input(String pasted_text) {
             }
         } break;
 
+        case MODE_OPEN_FOLDER: {
+            if (text_input_paste_text(&folder_dialog_text_input, pasted_text)) {
+                folder_dialog_error.count = 0;
+                rebuild_folder_dialog_entries((String) { 0 });
+            }
+        } break;
+
         case MODE_ACTIONS: {
             if (text_input_paste_text(&action_dialog_text_input, pasted_text)) {
                 rebuild_action_dialog_entries();
@@ -2146,6 +2256,7 @@ void process_bracketed_paste_input(String pasted_text) {
         } break;
 
         case MODE_CONFIRM_QUIT:
+        case MODE_CONFIRM_OPEN_FOLDER:
         case MODE_CONFIRM_CLOSE:
         case MODE_CONFIRM_EXTERNAL_CHANGE:
         case MODE_CONFIRM_OVERWRITE:
@@ -2213,6 +2324,13 @@ void process_text_input_event(String text) {
             }
         } break;
 
+        case MODE_OPEN_FOLDER: {
+            if (text_input_insert_utf8_text(&folder_dialog_text_input, text)) {
+                folder_dialog_error.count = 0;
+                rebuild_folder_dialog_entries((String) { 0 });
+            }
+        } break;
+
         case MODE_SAVE_AS: {
             if (save_as_focus == SAVE_AS_FOCUS_FILTER) {
                 if (text_input_insert_utf8_text(&save_as_filter_text_input, text)) {
@@ -2261,6 +2379,12 @@ void process_text_input_event(String text) {
         case MODE_CONFIRM_QUIT: {
             if (text.count == 1) {
                 process_confirm_quit_input((int)text.data[0]);
+            }
+        } break;
+
+        case MODE_CONFIRM_OPEN_FOLDER: {
+            if (text.count == 1) {
+                process_confirm_open_folder_input((int)text.data[0]);
             }
         } break;
 
@@ -2369,6 +2493,11 @@ bool process_input_event(Input_Event *event) {
         return true;
     }
 
+    if (editor_mode == MODE_CONFIRM_OPEN_FOLDER) {
+        process_confirm_open_folder_input(key);
+        return true;
+    }
+
     if (editor_mode == MODE_CONFIRM_CLOSE) {
         process_confirm_close_input(key);
         return true;
@@ -2430,6 +2559,11 @@ bool process_input_event(Input_Event *event) {
 
     if (editor_mode == MODE_FILE_EXPLORER) {
         process_file_explorer_input(key);
+        return true;
+    }
+
+    if (editor_mode == MODE_OPEN_FOLDER) {
+        process_open_folder_input(key);
         return true;
     }
 

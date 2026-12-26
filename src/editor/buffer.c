@@ -206,6 +206,7 @@ typedef enum {
     MODE_NORMAL,
     MODE_CONFIRM_QUIT,
     MODE_CONFIRM_CLOSE,
+    MODE_CONFIRM_OPEN_FOLDER,
     MODE_CONFIRM_EXTERNAL_CHANGE,
     MODE_CONFIRM_OVERWRITE,
     MODE_ERROR_DIALOG,
@@ -216,6 +217,7 @@ typedef enum {
     MODE_FIND_IN_FOLDER,
     MODE_BUFFER_LIST,
     MODE_FILE_EXPLORER,
+    MODE_OPEN_FOLDER,
     MODE_SAVE_AS,
     MODE_ACTIONS,
     MODE_GOTO_LINE,
@@ -228,6 +230,7 @@ typedef enum {
     SAVE_AS_ACTION_NONE,
     SAVE_AS_ACTION_CLOSE,
     SAVE_AS_ACTION_QUIT,
+    SAVE_AS_ACTION_OPEN_FOLDER,
     SAVE_AS_ACTION_SAVE_ALL,
 } Save_As_Action;
 
@@ -2277,6 +2280,8 @@ int find_next_dirty_buffer_for_quit(void) {
 
 bool save_workspace_session(void);
 void open_save_as_dialog(Save_As_Action action, bool is_save_as);
+void advance_open_folder_dialog_or_finish(void);
+void cancel_pending_open_folder(void);
 
 void request_quit(void) {
     reset_quit_discard_flags();
@@ -2342,6 +2347,8 @@ void confirm_external_change_with_choice(External_Change_Choice choice) {
 
                 if (follow_up_action == SAVE_AS_ACTION_QUIT) {
                     reset_quit_discard_flags();
+                } else if (follow_up_action == SAVE_AS_ACTION_OPEN_FOLDER) {
+                    cancel_pending_open_folder();
                 }
 
                 open_single_save_error_dialog(buffer, last_save_error_number);
@@ -2354,6 +2361,8 @@ void confirm_external_change_with_choice(External_Change_Choice choice) {
                 editor_mode = MODE_NORMAL;
             } else if (follow_up_action == SAVE_AS_ACTION_QUIT) {
                 advance_quit_dialog_or_finish();
+            } else if (follow_up_action == SAVE_AS_ACTION_OPEN_FOLDER) {
+                advance_open_folder_dialog_or_finish();
             } else if (follow_up_action == SAVE_AS_ACTION_SAVE_ALL) {
                 (void)advance_save_all();
             } else {
@@ -2371,6 +2380,8 @@ void confirm_external_change_with_choice(External_Change_Choice choice) {
 
                 if (follow_up_action == SAVE_AS_ACTION_QUIT) {
                     reset_quit_discard_flags();
+                } else if (follow_up_action == SAVE_AS_ACTION_OPEN_FOLDER) {
+                    cancel_pending_open_folder();
                 }
 
                 if (follow_up_action == SAVE_AS_ACTION_SAVE_ALL) {
@@ -2387,6 +2398,8 @@ void confirm_external_change_with_choice(External_Change_Choice choice) {
         default: {
             if (follow_up_action == SAVE_AS_ACTION_QUIT) {
                 reset_quit_discard_flags();
+            } else if (follow_up_action == SAVE_AS_ACTION_OPEN_FOLDER) {
+                cancel_pending_open_folder();
             }
 
             if (follow_up_action == SAVE_AS_ACTION_SAVE_ALL) {

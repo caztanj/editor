@@ -113,6 +113,20 @@ typedef struct file_explorer_filter_job {
 } File_Explorer_Filter_Job;
 
 typedef enum {
+    FOLDER_DIALOG_ENTRY_CURRENT,
+    FOLDER_DIALOG_ENTRY_PARENT,
+    FOLDER_DIALOG_ENTRY_SUBDIRECTORY,
+} Folder_Dialog_Entry_Kind;
+
+typedef struct folder_dialog_entry {
+    Folder_Dialog_Entry_Kind kind;
+    String name;
+    String full_path;
+} Folder_Dialog_Entry;
+
+ARRAY_OF(Folder_Dialog_Entry, folder_dialog_entry, Folder_Dialog_Entry)
+
+typedef enum {
     SAVE_AS_FOCUS_FILENAME,
     SAVE_AS_FOCUS_FILTER,
 } Save_As_Focus;
@@ -189,6 +203,20 @@ struct workspace_state {
     bool file_explorer_published_filter_truncated;
     String file_explorer_published_filter_path_query;
     Workspace_File_List *file_explorer_published_filter_files;
+
+    String folder_dialog_directory;
+    String folder_dialog_display_directory;
+    String folder_dialog_cached_directory;
+    Array_String folder_dialog_cached_subdirectories;
+    bool folder_dialog_cache_valid;
+    bool folder_dialog_directory_readable;
+    Array_Folder_Dialog_Entry folder_dialog_entries;
+    int folder_dialog_index;
+    Dialog_Scroll_State folder_dialog_scroll;
+    String folder_dialog_query;
+    Text_Input folder_dialog_text_input;
+    String folder_dialog_error;
+    String pending_open_folder_path;
 
     String save_as_input;
     Text_Input save_as_text_input;
@@ -275,6 +303,19 @@ struct workspace_state {
 #define file_explorer_published_filter_truncated     (active_editor_context->workspace_state->file_explorer_published_filter_truncated)
 #define file_explorer_published_filter_path_query    (active_editor_context->workspace_state->file_explorer_published_filter_path_query)
 #define file_explorer_published_filter_files         (active_editor_context->workspace_state->file_explorer_published_filter_files)
+#define folder_dialog_directory                      (active_editor_context->workspace_state->folder_dialog_directory)
+#define folder_dialog_display_directory              (active_editor_context->workspace_state->folder_dialog_display_directory)
+#define folder_dialog_cached_directory               (active_editor_context->workspace_state->folder_dialog_cached_directory)
+#define folder_dialog_cached_subdirectories          (active_editor_context->workspace_state->folder_dialog_cached_subdirectories)
+#define folder_dialog_cache_valid                    (active_editor_context->workspace_state->folder_dialog_cache_valid)
+#define folder_dialog_directory_readable               (active_editor_context->workspace_state->folder_dialog_directory_readable)
+#define folder_dialog_entries                        (active_editor_context->workspace_state->folder_dialog_entries)
+#define folder_dialog_index                          (active_editor_context->workspace_state->folder_dialog_index)
+#define folder_dialog_scroll                         (active_editor_context->workspace_state->folder_dialog_scroll)
+#define folder_dialog_query                          (active_editor_context->workspace_state->folder_dialog_query)
+#define folder_dialog_text_input                     (active_editor_context->workspace_state->folder_dialog_text_input)
+#define folder_dialog_error                          (active_editor_context->workspace_state->folder_dialog_error)
+#define pending_open_folder_path                     (active_editor_context->workspace_state->pending_open_folder_path)
 #define save_as_input                                (active_editor_context->workspace_state->save_as_input)
 #define save_as_text_input                           (active_editor_context->workspace_state->save_as_text_input)
 #define save_as_filter_query                         (active_editor_context->workspace_state->save_as_filter_query)
@@ -1964,6 +2005,627 @@ void file_explorer_activate_selected(void) {
     }
 }
 
+bool save_workspace_session(void);
+bool load_workspace_session(void);
+void clear_all_editor_session_containers(void);
+void cancel_all_background_git_jobs(void);
+void reset_transient_input_state(void);
+void reset_cached_search_display_metrics(void);
+void cleanup_save_as_resources(void);
+void free_save_as_expanded_directories(void);
+void clear_folder_search_state(void);
+void cancel_all_background_searches(void);
+
+typedef struct folder_dialog_match_candidate {
+    int subdirectory_index;
+    int score;
+} Folder_Dialog_Match_Candidate;
+
+int compare_folder_dialog_subdirectory_names(const void *left_pointer, const void *right_pointer) {
+    const String *left  = (const String *)left_pointer;
+    const String *right = (const String *)right_pointer;
+
+    return compare_strings_case_insensitive(*left, *right);
+}
+
+int compare_folder_dialog_match_candidates(const void *left_pointer, const void *right_pointer) {
+    const Folder_Dialog_Match_Candidate *left  = (const Folder_Dialog_Match_Candidate *)left_pointer;
+    const Folder_Dialog_Match_Candidate *right = (const Folder_Dialog_Match_Candidate *)right_pointer;
+
+    if (left->score != right->score) {
+        return (left->score > right->score) ? -1 : 1;
+    }
+
+    String left_name  = folder_dialog_cached_subdirectories.data[left->subdirectory_index];
+    String right_name = folder_dialog_cached_subdirectories.data[right->subdirectory_index];
+
+    return compare_strings_case_insensitive(left_name, right_name);
+}
+
+void set_owned_string(String *destination, String source) {
+    if (destination->capacity == 0) {
+        if (source.count == 0) {
+            destination->count = 0;
+            return;
+        }
+
+        *destination = string_clone(source);
+        return;
+    }
+
+    destination->count = 0;
+
+    if (source.count > 0) {
+        string_append(destination, source);
+    }
+}
+
+void set_folder_dialog_error(const char *message) {
+    if (!message || message[0] == '\0') {
+        folder_dialog_error.count = 0;
+        return;
+    }
+
+    set_owned_string(&folder_dialog_error, string_from_constant_cstring((char *)message));
+}
+
+void free_folder_dialog_entries(void) {
+    for (int i = 0; i < folder_dialog_entries.count; i++) {
+        string_free(&folder_dialog_entries.data[i].name);
+        string_free(&folder_dialog_entries.data[i].full_path);
+    }
+
+    folder_dialog_entries.count = 0;
+}
+
+void free_folder_dialog_cached_subdirectories(void) {
+    for (int i = 0; i < folder_dialog_cached_subdirectories.count; i++) {
+        string_free(&folder_dialog_cached_subdirectories.data[i]);
+    }
+
+    folder_dialog_cached_subdirectories.count = 0;
+    folder_dialog_cache_valid                 = false;
+}
+
+String format_directory_for_display_temporary(String path) {
+    if (path.count <= 0) {
+        return string_from_constant_cstring(".");
+    }
+
+    String home = platform_get_home_directory(temporary_allocator);
+
+    if (home.count > 0) {
+        int effective_home_length = home.count;
+
+        while (effective_home_length > 1 && platform_is_path_separator(home.data[effective_home_length - 1])) {
+            effective_home_length -= 1;
+        }
+
+        String normalized_home = slice(home, 0, effective_home_length);
+
+        if (effective_home_length > 1 && path.count >= effective_home_length && memcmp(path.data, normalized_home.data, (size_t)effective_home_length) == 0) {
+            if (path.count == effective_home_length) {
+                return string_from_constant_cstring("~");
+            }
+
+            if (platform_is_path_separator(path.data[effective_home_length])) {
+                String remainder = slice(path, effective_home_length, path.count - effective_home_length);
+                String formatted = string_new_with_capacity_and_allocator(1 + remainder.count, temporary_allocator);
+
+                string_append_byte(&formatted, '~');
+                string_append(&formatted, remainder);
+
+                return formatted;
+            }
+        }
+    }
+
+    return path;
+}
+
+String expand_folder_dialog_path_temporary(String raw_path, String base_directory) {
+    String trimmed  = trim_string(raw_path);
+    String expanded = trimmed;
+
+    if (trimmed.count == 0) {
+        return normalize_lexical_path_temporary(base_directory);
+    }
+
+    if (trimmed.data[0] == '~' && (trimmed.count == 1 || platform_is_path_separator(trimmed.data[1]))) {
+        String home = platform_get_home_directory(temporary_allocator);
+
+        if (home.count > 0) {
+            if (trimmed.count == 1) {
+                expanded = home;
+            } else {
+                String remainder = slice(trimmed, 2, trimmed.count - 2);
+                expanded         = join_path_with_allocator(home, remainder, temporary_allocator);
+            }
+        }
+    }
+
+    if (platform_is_absolute_path(expanded)) {
+        return normalize_lexical_path_temporary(expanded);
+    }
+
+    String resolved_base = (base_directory.count > 0) ? base_directory : string_from_constant_cstring("/");
+    String combined      = join_path_with_allocator(resolved_base, expanded, temporary_allocator);
+
+    return normalize_lexical_path_temporary(combined);
+}
+
+void parse_folder_dialog_query(String query, String *output_browse_directory, String *output_filter, bool *output_path_mode, bool *output_exact_tilde) {
+    if (output_path_mode != NULL) {
+        *output_path_mode = false;
+    }
+
+    if (output_exact_tilde != NULL) {
+        *output_exact_tilde = false;
+    }
+
+    String base_directory = (folder_dialog_directory.count > 0) ? folder_dialog_directory : string_from_constant_cstring("/");
+    String trimmed        = trim_string(query);
+
+    if (trimmed.count == 0) {
+        if (output_browse_directory != NULL) *output_browse_directory = base_directory;
+        if (output_filter != NULL) *output_filter = (String) { 0 };
+        return;
+    }
+
+    if (string_equals_cstring(trimmed, "~")) {
+        String home = platform_get_home_directory(temporary_allocator);
+
+        if (home.count > 0) {
+            if (output_browse_directory != NULL) *output_browse_directory = normalize_lexical_path_temporary(home);
+            if (output_filter != NULL) *output_filter = (String) { 0 };
+            if (output_path_mode != NULL) *output_path_mode = true;
+            if (output_exact_tilde != NULL) *output_exact_tilde = true;
+            return;
+        }
+    }
+
+    bool has_separator = false;
+    int last_separator = -1;
+
+    for (int i = 0; i < trimmed.count; i++) {
+        if (platform_is_path_separator(trimmed.data[i])) {
+            has_separator  = true;
+            last_separator = i;
+        }
+    }
+
+    if (has_separator || string_equals_cstring(trimmed, "..")) {
+        if (output_path_mode != NULL) {
+            *output_path_mode = true;
+        }
+
+        if (string_equals_cstring(trimmed, "..")) {
+            if (output_browse_directory != NULL) *output_browse_directory = expand_folder_dialog_path_temporary(trimmed, base_directory);
+            if (output_filter != NULL) *output_filter = (String) { 0 };
+            return;
+        }
+
+        if (last_separator == trimmed.count - 1) {
+            if (output_browse_directory != NULL) *output_browse_directory = expand_folder_dialog_path_temporary(trimmed, base_directory);
+            if (output_filter != NULL) *output_filter = (String) { 0 };
+            return;
+        }
+
+        String prefix = (last_separator == 0) ? string_from_constant_cstring("/") : slice(trimmed, 0, last_separator);
+
+        if (output_browse_directory != NULL) *output_browse_directory = expand_folder_dialog_path_temporary(prefix, base_directory);
+        if (output_filter != NULL) *output_filter = slice(trimmed, last_separator + 1, trimmed.count - last_separator - 1);
+        return;
+    }
+
+    if (output_browse_directory != NULL) *output_browse_directory = base_directory;
+    if (output_filter != NULL) *output_filter = trimmed;
+}
+
+void ensure_folder_dialog_directory_cached(String directory) {
+    if (folder_dialog_cache_valid && strings_equal(folder_dialog_cached_directory, directory)) {
+        return;
+    }
+
+    free_folder_dialog_cached_subdirectories();
+    set_owned_string(&folder_dialog_cached_directory, directory);
+
+    folder_dialog_cache_valid        = true;
+    folder_dialog_directory_readable = false;
+
+    char *directory_cstring             = to_cstring_with_allocator(directory, temporary_allocator);
+    Platform_File_Info file_information = platform_get_file_info(directory_cstring);
+
+    if (!file_information.exists || !file_information.is_directory) {
+        return;
+    }
+
+    Array_Platform_Directory_Entry raw_entries = array_platform_directory_entry_new_with_allocator(temporary_allocator);
+
+    if (!platform_list_directory(directory_cstring, temporary_allocator, &raw_entries)) {
+        return;
+    }
+
+    folder_dialog_directory_readable = true;
+
+    for (int i = 0; i < raw_entries.count; i++) {
+        Platform_Directory_Entry *raw_entry = &raw_entries.data[i];
+
+        if (!raw_entry->is_directory) continue;
+        if (raw_entry->name.count == 0) continue;
+        if (string_equals_cstring(raw_entry->name, ".") || string_equals_cstring(raw_entry->name, "..")) continue;
+
+        array_string_add(&folder_dialog_cached_subdirectories, string_clone(raw_entry->name));
+    }
+
+    if (folder_dialog_cached_subdirectories.count > 1) {
+        qsort(folder_dialog_cached_subdirectories.data, (size_t)folder_dialog_cached_subdirectories.count, sizeof(String), compare_folder_dialog_subdirectory_names);
+    }
+}
+
+void rebuild_folder_dialog_entries(String select_subdirectory_name) {
+    String browse_directory = { 0 };
+    String filter           = { 0 };
+
+    parse_folder_dialog_query(folder_dialog_query, &browse_directory, &filter, NULL, NULL);
+    set_owned_string(&folder_dialog_display_directory, browse_directory);
+    ensure_folder_dialog_directory_cached(browse_directory);
+    free_folder_dialog_entries();
+
+    if (!folder_dialog_directory_readable) {
+        folder_dialog_index = 0;
+        dialog_scroll_reset(&folder_dialog_scroll);
+        return;
+    }
+
+    bool show_hidden = (filter.count > 0 && filter.data[0] == '.');
+
+    if (filter.count == 0) {
+        array_folder_dialog_entry_add(&folder_dialog_entries, (Folder_Dialog_Entry) {
+            .kind      = FOLDER_DIALOG_ENTRY_CURRENT,
+            .name      = string_from_cstring("."),
+            .full_path = string_clone(browse_directory),
+        });
+
+        if (!string_equals_cstring(browse_directory, "/")) {
+            String parent_directory = get_path_parent_directory_slice(browse_directory);
+
+            if (parent_directory.count > 0) {
+                array_folder_dialog_entry_add(&folder_dialog_entries, (Folder_Dialog_Entry) {
+                    .kind      = FOLDER_DIALOG_ENTRY_PARENT,
+                    .name      = string_from_cstring(".."),
+                    .full_path = string_clone(parent_directory),
+                });
+            }
+        }
+
+        for (int i = 0; i < folder_dialog_cached_subdirectories.count; i++) {
+            String name = folder_dialog_cached_subdirectories.data[i];
+
+            if (!show_hidden && name.count > 0 && name.data[0] == '.') continue;
+
+            array_folder_dialog_entry_add(&folder_dialog_entries, (Folder_Dialog_Entry) {
+                .kind      = FOLDER_DIALOG_ENTRY_SUBDIRECTORY,
+                .name      = string_clone(name),
+                .full_path = join_path_with_allocator(browse_directory, name, default_allocator),
+            });
+        }
+
+        folder_dialog_index = 0;
+
+        if (select_subdirectory_name.count > 0) {
+            for (int i = 0; i < folder_dialog_entries.count; i++) {
+                if (folder_dialog_entries.data[i].kind == FOLDER_DIALOG_ENTRY_SUBDIRECTORY && strings_equal(folder_dialog_entries.data[i].name, select_subdirectory_name)) {
+                    folder_dialog_index = i;
+                    break;
+                }
+            }
+        }
+    } else {
+        Folder_Dialog_Match_Candidate *candidates = NULL;
+        int candidate_count                       = 0;
+
+        if (folder_dialog_cached_subdirectories.count > 0) {
+            candidates = memory_allocate_uninitialized(temporary_allocator, (s64)folder_dialog_cached_subdirectories.count * (s64)sizeof(Folder_Dialog_Match_Candidate));
+        }
+
+        for (int i = 0; i < folder_dialog_cached_subdirectories.count; i++) {
+            String name = folder_dialog_cached_subdirectories.data[i];
+
+            if (!show_hidden && name.count > 0 && name.data[0] == '.') continue;
+
+            String display_label = string_new_with_capacity_and_allocator(name.count + 2, temporary_allocator);
+
+            string_append(&display_label, name);
+            string_append_byte(&display_label, '/');
+
+            int score = 0;
+
+            if (!fuzzy_match_file_path(display_label, name, filter, &score)) continue;
+
+            candidates[candidate_count++] = (Folder_Dialog_Match_Candidate) {
+                .subdirectory_index = i,
+                .score              = score,
+            };
+        }
+
+        if (candidate_count > 1) {
+            qsort(candidates, (size_t)candidate_count, sizeof(Folder_Dialog_Match_Candidate), compare_folder_dialog_match_candidates);
+        }
+
+        for (int i = 0; i < candidate_count; i++) {
+            String name = folder_dialog_cached_subdirectories.data[candidates[i].subdirectory_index];
+
+            array_folder_dialog_entry_add(&folder_dialog_entries, (Folder_Dialog_Entry) {
+                .kind      = FOLDER_DIALOG_ENTRY_SUBDIRECTORY,
+                .name      = string_clone(name),
+                .full_path = join_path_with_allocator(browse_directory, name, default_allocator),
+            });
+        }
+
+        folder_dialog_index = 0;
+    }
+
+    dialog_scroll_reset(&folder_dialog_scroll);
+
+    if (folder_dialog_index > 0) {
+        dialog_scroll_follow_selection(&folder_dialog_scroll);
+    }
+}
+
+void open_folder_dialog(void) {
+    if (!active_editor_context->detached_mode) return;
+
+    editor_mode = MODE_OPEN_FOLDER;
+
+    String initial_directory = platform_resolve_canonical_path(workspace_directory, temporary_allocator);
+
+    if (initial_directory.count == 0) {
+        initial_directory = platform_get_current_working_directory(temporary_allocator);
+    }
+
+    if (initial_directory.count == 0) {
+        initial_directory = string_from_constant_cstring("/");
+    }
+
+    initial_directory = normalize_lexical_path_temporary(initial_directory);
+
+    set_owned_string(&folder_dialog_directory, initial_directory);
+
+    folder_dialog_query.count = 0;
+    folder_dialog_error.count = 0;
+    folder_dialog_cache_valid = false;
+
+    text_input_reset_keeping_text(&folder_dialog_text_input);
+    rebuild_folder_dialog_entries((String) { 0 });
+}
+
+void close_folder_dialog(void) {
+    folder_dialog_error.count = 0;
+    editor_mode               = MODE_NORMAL;
+}
+
+void folder_dialog_move_selection(int delta) {
+    wrap_list_selection_index(&folder_dialog_index, folder_dialog_entries.count, delta);
+    dialog_scroll_follow_selection(&folder_dialog_scroll);
+    folder_dialog_error.count = 0;
+}
+
+void folder_dialog_navigate_to(String target_directory, String select_subdirectory_name) {
+    String canonical = platform_resolve_canonical_path(target_directory, temporary_allocator);
+
+    if (canonical.count == 0) {
+        canonical = normalize_lexical_path_temporary(target_directory);
+    } else {
+        canonical = normalize_lexical_path_temporary(canonical);
+    }
+
+    set_owned_string(&folder_dialog_directory, canonical);
+
+    folder_dialog_query.count = 0;
+    folder_dialog_error.count = 0;
+
+    text_input_reset_keeping_text(&folder_dialog_text_input);
+    rebuild_folder_dialog_entries(select_subdirectory_name);
+}
+
+void folder_dialog_navigate_up(void) {
+    String current = (folder_dialog_display_directory.count > 0) ? folder_dialog_display_directory : folder_dialog_directory;
+
+    if (current.count == 0 || string_equals_cstring(current, "/")) return;
+
+    String parent        = get_path_parent_directory_slice(current);
+    String previous_name = string_clone_with_allocator(get_path_basename(current), temporary_allocator);
+
+    if (parent.count > 0) {
+        folder_dialog_navigate_to(parent, previous_name);
+    }
+}
+
+void folder_dialog_navigate_into_selected(void) {
+    if (folder_dialog_entries.count == 0) return;
+
+    folder_dialog_index        = MIN(MAX(0, folder_dialog_index), folder_dialog_entries.count - 1);
+    Folder_Dialog_Entry *entry = &folder_dialog_entries.data[folder_dialog_index];
+
+    if (entry->kind == FOLDER_DIALOG_ENTRY_SUBDIRECTORY) {
+        String target = string_clone_with_allocator(entry->full_path, temporary_allocator);
+        folder_dialog_navigate_to(target, (String) { 0 });
+        return;
+    }
+
+    if (entry->kind == FOLDER_DIALOG_ENTRY_PARENT) {
+        folder_dialog_navigate_up();
+        return;
+    }
+
+    if (folder_dialog_query.count > 0 && folder_dialog_display_directory.count > 0) {
+        String target = string_clone_with_allocator(folder_dialog_display_directory, temporary_allocator);
+        folder_dialog_navigate_to(target, (String) { 0 });
+    }
+}
+
+void cancel_pending_open_folder(void) {
+    reset_quit_discard_flags();
+    pending_open_folder_path.count = 0;
+    editor_mode                    = MODE_NORMAL;
+}
+
+void finish_open_folder_workspace_switch(void) {
+    String target_path             = string_clone_with_allocator(pending_open_folder_path, temporary_allocator);
+    pending_open_folder_path.count = 0;
+
+    if (target_path.count == 0) {
+        editor_mode = MODE_NORMAL;
+        return;
+    }
+
+    save_workspace_session();
+
+    cancel_all_background_searches();
+    cancel_all_background_git_jobs();
+    clear_folder_search_state();
+
+    search_matches.count                           = 0;
+    search_match_count                             = 0;
+    search_match_index                             = 0;
+    search_selected_index                          = -1;
+    search_matches_truncated                       = false;
+    find_in_buffers_saved_position.query.count     = 0;
+    find_in_buffers_saved_position.restore_pending = false;
+    folder_search_saved_position.query.count       = 0;
+    folder_search_saved_position.restore_pending   = false;
+
+    release_buffer_search_snapshot(active_buffer_search_snapshot);
+    active_buffer_search_snapshot = NULL;
+
+    reset_cached_search_display_metrics();
+
+    for (int i = 0; i < file_tree_entries.count; i++) {
+        string_free(&file_tree_entries.data[i].name);
+        string_free(&file_tree_entries.data[i].relative_path);
+        string_free(&file_tree_entries.data[i].full_path);
+    }
+
+    file_tree_entries.count = 0;
+
+    release_workspace_file_list(file_explorer_files);
+    release_workspace_file_list(file_explorer_displayed_files);
+
+    file_explorer_files                           = NULL;
+    file_explorer_displayed_files                 = NULL;
+    file_explorer_filtered_entries.count          = 0;
+    file_explorer_filtered_truncated              = false;
+    file_explorer_last_completed_path_query.count = 0;
+    file_explorer_last_filter_complete            = false;
+    file_explorer_query.count                     = 0;
+
+    cleanup_save_as_resources();
+
+    for (int i = 0; i < save_as_expanded_directories.count; i++) {
+        string_free(&save_as_expanded_directories.data[i]);
+    }
+
+    save_as_expanded_directories.count        = 0;
+    save_as_selected_directory_relative.count = 0;
+
+    for (int i = 0; i < recently_opened_file_paths.count; i++) {
+        string_free(&recently_opened_file_paths.data[i]);
+    }
+
+    recently_opened_file_paths.count = 0;
+
+    reset_transient_input_state();
+    clear_all_editor_session_containers();
+
+    char *target_cstring = to_cstring_with_allocator(target_path, temporary_allocator);
+
+    if (platform_set_current_working_directory(target_cstring)) {
+        set_workspace_directory(".");
+    } else {
+        set_workspace_directory(target_cstring);
+    }
+
+    bool session_loaded = load_workspace_session();
+
+    sync_open_buffer_file_watches();
+
+    if (!session_loaded || buffers.count == 0) {
+        new_buffer();
+        open_file_explorer();
+    } else {
+        editor_mode = MODE_NORMAL;
+    }
+}
+
+void advance_open_folder_dialog_or_finish(void) {
+    int next_dirty = find_next_dirty_buffer_for_quit();
+
+    if (next_dirty != -1) {
+        push_buffer_to_current_view(next_dirty);
+        editor_mode        = MODE_CONFIRM_OPEN_FOLDER;
+        quit_dialog_choice = QUIT_CHOICE_SAVE;
+    } else {
+        finish_open_folder_workspace_switch();
+    }
+}
+
+void request_open_folder_workspace(String target_path) {
+    char *target_cstring                  = to_cstring_with_allocator(target_path, temporary_allocator);
+    Platform_File_Info target_information = platform_get_file_info(target_cstring);
+
+    if (!target_information.exists) {
+        set_folder_dialog_error("Folder does not exist");
+        return;
+    }
+
+    if (!target_information.is_directory) {
+        set_folder_dialog_error("Target path is not a directory");
+        return;
+    }
+
+    String canonical_target  = normalize_lexical_path_temporary(platform_resolve_canonical_path(target_path, temporary_allocator));
+    String canonical_current = normalize_lexical_path_temporary(platform_resolve_canonical_path(workspace_directory, temporary_allocator));
+
+    if (canonical_target.count > 0 && strings_equal(canonical_target, canonical_current)) {
+        close_folder_dialog();
+        return;
+    }
+
+    set_owned_string(&pending_open_folder_path, canonical_target);
+    close_folder_dialog();
+    reset_quit_discard_flags();
+    advance_open_folder_dialog_or_finish();
+}
+
+void folder_dialog_activate_selected(void) {
+    if (folder_dialog_entries.count > 0) {
+        folder_dialog_index        = MIN(MAX(0, folder_dialog_index), folder_dialog_entries.count - 1);
+        Folder_Dialog_Entry *entry = &folder_dialog_entries.data[folder_dialog_index];
+
+        if (entry->kind == FOLDER_DIALOG_ENTRY_PARENT) {
+            folder_dialog_navigate_up();
+            return;
+        }
+
+        String target_path = string_clone_with_allocator(entry->full_path, temporary_allocator);
+        request_open_folder_workspace(target_path);
+        return;
+    }
+
+    String trimmed = trim_string(folder_dialog_query);
+
+    if (trimmed.count == 0) {
+        set_folder_dialog_error("Folder does not exist");
+        return;
+    }
+
+    String base_directory = (folder_dialog_directory.count > 0) ? folder_dialog_directory : string_from_constant_cstring("/");
+    String resolved_path  = expand_folder_dialog_path_temporary(trimmed, base_directory);
+
+    request_open_folder_workspace(resolved_path);
+}
+
 int find_save_as_expanded_directory_index(String relative_path) {
     for (int i = 0; i < save_as_expanded_directories.count; i++) {
         if (strings_equal(save_as_expanded_directories.data[i], relative_path)) {
@@ -2773,10 +3435,13 @@ void save_as_click_entry(int clicked_index) {
 }
 
 void cancel_save_as(void) {
-    bool was_save_all = (save_as_action == SAVE_AS_ACTION_SAVE_ALL);
+    bool was_save_all    = (save_as_action == SAVE_AS_ACTION_SAVE_ALL);
+    bool was_open_folder = (save_as_action == SAVE_AS_ACTION_OPEN_FOLDER);
 
     if (save_as_action == SAVE_AS_ACTION_QUIT) {
         reset_quit_discard_flags();
+    } else if (was_open_folder) {
+        cancel_pending_open_folder();
     }
 
     save_as_action                       = SAVE_AS_ACTION_NONE;
@@ -2858,6 +3523,8 @@ bool execute_save_as_to_path(String target_path) {
         editor_mode = MODE_NORMAL;
     } else if (action == SAVE_AS_ACTION_QUIT) {
         advance_quit_dialog_or_finish();
+    } else if (action == SAVE_AS_ACTION_OPEN_FOLDER) {
+        advance_open_folder_dialog_or_finish();
     } else if (action == SAVE_AS_ACTION_SAVE_ALL) {
         (void)advance_save_all();
     } else {
@@ -4139,6 +4806,16 @@ void free_workspace_module_resources(void) {
     }
 
     array_string_free(&expanded_directories);
+    free_folder_dialog_entries();
+    array_folder_dialog_entry_free(&folder_dialog_entries);
+    free_folder_dialog_cached_subdirectories();
+    array_string_free(&folder_dialog_cached_subdirectories);
+    string_free(&folder_dialog_directory);
+    string_free(&folder_dialog_display_directory);
+    string_free(&folder_dialog_cached_directory);
+    string_free(&folder_dialog_query);
+    string_free(&folder_dialog_error);
+    string_free(&pending_open_folder_path);
     string_free(&folder_search_saved_position.query);
     string_free(&file_explorer_query);
     string_free(&workspace_directory);

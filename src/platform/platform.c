@@ -114,7 +114,9 @@ bool platform_is_path_separator(u8 byte);
 bool platform_is_absolute_path(String path);
 char *platform_get_config_directory(Allocator allocator);
 char *platform_get_cache_directory(Allocator allocator);
+String platform_get_home_directory(Allocator allocator);
 String platform_get_current_working_directory(Allocator allocator);
+bool platform_set_current_working_directory(const char *path);
 String platform_resolve_canonical_path(String path, Allocator allocator);
 
 FILE *platform_open_file(const char *path, const char *mode);
@@ -146,6 +148,24 @@ bool platform_is_remote_terminal_session(void);
 bool platform_clipboard_set_text(String text);
 bool platform_clipboard_get_text(Allocator allocator, String *output_text);
 bool platform_run_command_capture_stdout(const char *working_directory, char *const arguments[], s64 maximum_bytes, int timeout_milliseconds, Allocator allocator, String *output_stdout, int *output_exit_code);
+
+#if !defined(EDITOR_HEADLESS_LIBRARY)
+typedef struct platform_detach_handle {
+    int status_write_file_descriptor;
+    bool active;
+} Platform_Detach_Handle;
+
+typedef enum {
+    PLATFORM_DETACH_CHILD,
+    PLATFORM_DETACH_PARENT_OK,
+    PLATFORM_DETACH_PARENT_ERROR,
+    PLATFORM_DETACH_FAILED,
+} Platform_Detach_Begin_Result;
+
+Platform_Detach_Begin_Result platform_detach_begin(Platform_Detach_Handle *output_handle);
+void platform_detach_complete(Platform_Detach_Handle *handle);
+void platform_detach_fail(Platform_Detach_Handle *handle, const char *error_message);
+#endif
 
 #if defined(__linux__) || defined(__APPLE__) || defined(__OpenBSD__)
 #include "posix.c"

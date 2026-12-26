@@ -79,6 +79,7 @@ struct editor_context {
     bool enable_sessions;
     bool enable_git;
     bool enable_file_watcher;
+    bool detached_mode;
 
     char last_error[512];
     char buffer_name_scratch[1024];
@@ -245,6 +246,7 @@ Editor_Context *editor_context_create_internal(void) {
     set_syntax_dialog_text_input.text = &set_syntax_dialog_query;
 
     file_explorer_text_input.text  = &file_explorer_query;
+    folder_dialog_text_input.text  = &folder_dialog_query;
     save_as_text_input.text        = &save_as_input;
     save_as_filter_text_input.text = &save_as_filter_query;
     save_as_action                 = SAVE_AS_ACTION_NONE;

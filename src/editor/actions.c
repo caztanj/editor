@@ -151,6 +151,7 @@ typedef enum {
     ACTION_NEXT_GIT_CHANGE,
     ACTION_PREVIOUS_GIT_CHANGE,
     ACTION_OPEN_FILE_EXPLORER,
+    ACTION_OPEN_FOLDER,
     ACTION_OPEN_SETTINGS,
     ACTION_OPEN_KEYBINDINGS,
     ACTION_RESET_ALL_KEYBINDINGS,
@@ -360,6 +361,7 @@ const Action actions[ACTION_COUNT] = {
     [ACTION_NEXT_GIT_CHANGE]                     = { ACTION_NEXT_GIT_CHANGE,                     "next_git_change",                     "Next Git Change",                     jump_to_next_git_change              },
     [ACTION_PREVIOUS_GIT_CHANGE]                 = { ACTION_PREVIOUS_GIT_CHANGE,                 "previous_git_change",                 "Previous Git Change",                 jump_to_previous_git_change          },
     [ACTION_OPEN_FILE_EXPLORER]                  = { ACTION_OPEN_FILE_EXPLORER,                  "open_file_explorer",                  "Open File Explorer",                  open_file_explorer                   },
+    [ACTION_OPEN_FOLDER]                         = { ACTION_OPEN_FOLDER,                         "open_folder",                         "Open Folder",                         open_folder_dialog                   },
     [ACTION_OPEN_SETTINGS]                       = { ACTION_OPEN_SETTINGS,                       "open_settings",                       "Open Settings",                       action_open_settings                 },
     [ACTION_OPEN_KEYBINDINGS]                    = { ACTION_OPEN_KEYBINDINGS,                    "open_keybindings",                    "Edit Keybindings",                    open_keybindings_dialog              },
     [ACTION_RESET_ALL_KEYBINDINGS]               = { ACTION_RESET_ALL_KEYBINDINGS,               "reset_all_keybindings",               "Reset All Keybindings",               reset_all_keybindings_and_save       },
@@ -457,6 +459,9 @@ const Keybinding default_keybindings[] = {
     { COMMAND_KEY('o'),           ACTION_OPEN_FILE_EXPLORER,       "Cmd/Opt+O"       },
     { ALT_KEY('o'),               ACTION_OPEN_FILE_EXPLORER,       NULL              },
     { CONTROL_KEY('o'),           ACTION_OPEN_FILE_EXPLORER,       NULL              },
+    { COMMAND_SHIFT_KEY('o'),     ACTION_OPEN_FOLDER,              "Cmd/Opt+Shift+O" },
+    { ALT_SHIFT_KEY('o'),         ACTION_OPEN_FOLDER,              NULL              },
+    { CONTROL_SHIFT_KEY('o'),     ACTION_OPEN_FOLDER,              NULL              },
     { COMMAND_KEY(';'),           ACTION_SPLIT_VIEW,               "Cmd/Opt+;"       },
     { COMMAND_KEY(':'),           ACTION_SPLIT_VIEW,               NULL              },
     { ALT_KEY(';'),               ACTION_SPLIT_VIEW,               NULL              },
@@ -593,6 +598,7 @@ const Keybinding default_keybindings[] = {
     { CONTROL_KEY('l'),           ACTION_BUFFER_LIST,              "Ctrl+L"          },
     { ALT_KEY('i'),               ACTION_BUFFER_INFO,              "Alt+I"           },
     { CONTROL_KEY('o'),           ACTION_OPEN_FILE_EXPLORER,       "Ctrl+O"          },
+    { CONTROL_SHIFT_KEY('o'),     ACTION_OPEN_FOLDER,              "Ctrl+Shift+O"    },
     { ALT_KEY(';'),               ACTION_SPLIT_VIEW,               "Alt+;"           },
     { ALT_KEY(':'),               ACTION_SPLIT_VIEW,               NULL              },
     { CONTROL_KEY(';'),    ACTION_SPLIT_VIEW,               NULL              },
@@ -1440,12 +1446,25 @@ const char *get_action_keybinding_label(Action_Id action_id) {
     return cached_action_keybinding_labels[action_id];
 }
 
+bool is_action_available(Action_Id action_id) {
+    if (action_id == ACTION_OPEN_FOLDER) {
+        return active_editor_context != NULL && active_editor_context->detached_mode;
+    }
+
+    if (action_id == ACTION_NEXT_RENDERER) {
+        return !(active_editor_context != NULL && active_editor_context->detached_mode) && get_renderer_count() > 1;
+    }
+
+    return true;
+}
+
 Editor_Mode popup_mode_for_action(Action_Id action_id) {
     switch (action_id) {
         case ACTION_OPEN_SETTINGS:      return MODE_SETTINGS;
         case ACTION_OPEN_KEYBINDINGS:   return MODE_KEYBINDINGS;
         case ACTION_OPEN_ACTIONS:       return MODE_ACTIONS;
         case ACTION_OPEN_FILE_EXPLORER: return MODE_FILE_EXPLORER;
+        case ACTION_OPEN_FOLDER:        return MODE_OPEN_FOLDER;
         case ACTION_BUFFER_LIST:        return MODE_BUFFER_LIST;
         case ACTION_BUFFER_INFO:        return MODE_BUFFER_INFO;
         case ACTION_FIND:               return MODE_FIND;
@@ -1467,6 +1486,10 @@ void close_active_popup(void) {
         case MODE_CONFIRM_QUIT:
             reset_quit_discard_flags();
             editor_mode = MODE_NORMAL;
+            break;
+
+        case MODE_CONFIRM_OPEN_FOLDER:
+            cancel_pending_open_folder();
             break;
 
         case MODE_CONFIRM_CLOSE:
@@ -1509,6 +1532,10 @@ void close_active_popup(void) {
             close_file_explorer();
             break;
 
+        case MODE_OPEN_FOLDER:
+            close_folder_dialog();
+            break;
+
         case MODE_BUFFER_LIST:
             editor_mode = MODE_NORMAL;
             break;
@@ -1547,6 +1574,7 @@ bool execute_action(Action_Id action_id) {
     const Action *action = find_action_by_id(action_id);
 
     if (!action || !action->procedure) return false;
+    if (!is_action_available(action->id)) return false;
 
     if (editor_mode != MODE_NORMAL && popup_mode_for_action(action->id) != MODE_NORMAL) {
         close_active_popup();
@@ -1590,6 +1618,8 @@ void rebuild_action_dialog_entries(void) {
 
     if (action_dialog_query.count == 0) {
         for (int i = 0; i < action_count; i++) {
+            if (!is_action_available(actions[i].id)) continue;
+
             array_int_add(&action_dialog_entries, i);
         }
     } else {
@@ -1597,6 +1627,8 @@ void rebuild_action_dialog_entries(void) {
         int candidate_count                = 0;
 
         for (int i = 0; i < action_count; i++) {
+            if (!is_action_available(actions[i].id)) continue;
+
             Fuzzy_Match_Result label_match    = fuzzy_match_cstring(get_action_label(&actions[i]), action_dialog_query);
             Fuzzy_Match_Result name_match     = fuzzy_match_cstring(actions[i].name, action_dialog_query);
             Fuzzy_Match_Result shortcut_match = fuzzy_match_cstring(get_action_keybinding_label(actions[i].id), action_dialog_query);
@@ -1652,6 +1684,8 @@ void rebuild_keybindings_dialog_entries(void) {
 
     if (keybindings_dialog_query.count == 0) {
         for (int i = 0; i < action_count; i++) {
+            if (!is_action_available(actions[i].id)) continue;
+
             array_int_add(&keybindings_dialog_entries, i);
         }
     } else {
@@ -1659,6 +1693,8 @@ void rebuild_keybindings_dialog_entries(void) {
         int candidate_count                = 0;
 
         for (int i = 0; i < action_count; i++) {
+            if (!is_action_available(actions[i].id)) continue;
+
             Fuzzy_Match_Result label_match    = fuzzy_match_cstring(get_action_label(&actions[i]), keybindings_dialog_query);
             Fuzzy_Match_Result name_match     = fuzzy_match_cstring(actions[i].name, keybindings_dialog_query);
             Fuzzy_Match_Result shortcut_match = fuzzy_match_cstring(get_action_keybinding_label(actions[i].id), keybindings_dialog_query);
@@ -1754,6 +1790,7 @@ void free_all_dialog_text_inputs(void) {
     text_input_free_history(&save_as_filter_text_input);
     text_input_free_history(&buffer_dialog_text_input);
     text_input_free_history(&file_explorer_text_input);
+    text_input_free_history(&folder_dialog_text_input);
     text_input_free_history(&action_dialog_text_input);
     text_input_free_history(&keybindings_dialog_text_input);
     text_input_free_history(&goto_line_text_input);

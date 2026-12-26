@@ -43,6 +43,7 @@ typedef enum {
 
 typedef struct cli_options {
     int initial_renderer_index;
+    bool detached;
     char **positional_arguments;
     int positional_count;
 } Cli_Options;
@@ -65,6 +66,7 @@ void print_cli_usage(const char *program_name) {
     printf("  --terminal      Start with the terminal renderer\n");
 #if defined(EDITOR_ENABLE_RAYLIB)
     printf("  --raylib        Start with the Raylib graphical renderer\n");
+    printf("  --detached      Detach from the terminal (requires --raylib)\n");
 #endif
     printf("  --              Treat remaining arguments as file or directory paths\n\n");
     printf("Examples:\n");
@@ -127,6 +129,11 @@ Cli_Parse_Status parse_cli_arguments(int argc, char *argv[], Allocator allocator
                 continue;
             }
 
+            if (strcmp(argument, "--detached") == 0) {
+                output_options->detached = true;
+                continue;
+            }
+
             if (argument[0] == '-' && argument[1] != '\0') {
                 fprintf(stderr, "Error: unknown option '%s'\n", argument);
                 fprintf(stderr, "Try '%s --help' for more information.\n", display_name);
@@ -135,6 +142,20 @@ Cli_Parse_Status parse_cli_arguments(int argc, char *argv[], Allocator allocator
         }
 
         output_options->positional_arguments[output_options->positional_count++] = argument;
+    }
+
+    if (output_options->detached) {
+        int raylib_index = find_renderer_index_by_name("raylib");
+
+        if (raylib_index < 0) {
+            fprintf(stderr, "Error: '--detached' requires '--raylib', which is not available in this build\n");
+            return CLI_PARSE_EXIT_ERROR;
+        }
+
+        if (output_options->initial_renderer_index != raylib_index) {
+            fprintf(stderr, "Error: '--detached' can only be used together with '--raylib'\n");
+            return CLI_PARSE_EXIT_ERROR;
+        }
     }
 
     return CLI_PARSE_CONTINUE;
@@ -221,6 +242,7 @@ Parsed_File_Location parse_file_location_argument(const char *argument, Allocato
 }
 
 void request_renderer_switch(int target_index) {
+    if (active_editor_context != NULL && active_editor_context->detached_mode) return;
     if (target_index < 0 || target_index >= renderer_count) return;
     if (target_index == active_renderer_index) return;
 
@@ -412,11 +434,35 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    Platform_Detach_Handle detach_handle = {
+        .status_write_file_descriptor = -1,
+        .active                       = false,
+    };
+
+    if (cli_options.detached) {
+        Platform_Detach_Begin_Result detach_result = platform_detach_begin(&detach_handle);
+
+        if (detach_result == PLATFORM_DETACH_PARENT_OK) {
+            memory_free(default_allocator, cli_options.positional_arguments);
+            return 0;
+        }
+
+        if (detach_result != PLATFORM_DETACH_CHILD) {
+            memory_free(default_allocator, cli_options.positional_arguments);
+            return 1;
+        }
+    }
+
     Editor_Context *context = editor_context_create_internal();
 
     if (!context) {
         memory_free(default_allocator, cli_options.positional_arguments);
-        fprintf(stderr, "Error: out of memory initializing editor context\n");
+        platform_detach_fail(&detach_handle, "Error: out of memory initializing editor context\n");
+
+        if (!cli_options.detached) {
+            fprintf(stderr, "Error: out of memory initializing editor context\n");
+        }
+
         return 1;
     }
 
@@ -424,6 +470,7 @@ int main(int argc, char *argv[]) {
     context->enable_sessions      = true;
     context->enable_git           = true;
     context->enable_file_watcher  = true;
+    context->detached_mode        = cli_options.detached;
 
     active_editor_context    = context;
     thread_temporary_storage = context->temporary_storage;
@@ -478,7 +525,16 @@ int main(int argc, char *argv[]) {
     cli_options.positional_arguments = NULL;
     cli_options.positional_count     = 0;
 
-    if (!switch_active_renderer(cli_options.initial_renderer_index)) {
+    if (cli_options.detached) {
+        if (!switch_active_renderer(cli_options.initial_renderer_index)) {
+            platform_detach_fail(&detach_handle, "Error: failed to initialize Raylib renderer\n");
+            memory_free(default_allocator, pending_cli_locations);
+            editor_context_destroy_internal(context);
+            return 1;
+        }
+
+        platform_detach_complete(&detach_handle);
+    } else if (!switch_active_renderer(cli_options.initial_renderer_index)) {
         if (cli_options.initial_renderer_index == 0 || !switch_active_renderer(0)) {
             memory_free(default_allocator, pending_cli_locations);
             editor_context_destroy_internal(context);
