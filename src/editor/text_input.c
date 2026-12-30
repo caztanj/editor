@@ -399,7 +399,7 @@ bool text_input_delete_token_left(Text_Input *input) {
     return text_input_delete_left_with_step(input, true);
 }
 
-bool text_input_delete_right(Text_Input *input) {
+bool text_input_delete_right_with_step(Text_Input *input, bool by_token) {
     if (input->has_selection) {
         return text_input_delete_selection(input);
     }
@@ -411,12 +411,21 @@ bool text_input_delete_right(Text_Input *input) {
         return false;
     }
 
-    int delete_end  = text_input_next_character_index(*input->text, cursor_x);
+    int delete_end  = by_token ? find_next_token_index(*input->text, cursor_x) : text_input_next_character_index(*input->text, cursor_x);
     String old_text = string_clone(slice(*input->text, cursor_x, delete_end - cursor_x));
+    Batch_Kind kind = by_token ? BATCH_NONE : BATCH_DELETE_RIGHT;
 
-    text_input_record_and_apply_edit(input, cursor_x, old_text, string_new(), cursor_x, cursor_x, BATCH_DELETE_RIGHT, cursor_x);
+    text_input_record_and_apply_edit(input, cursor_x, old_text, string_new(), cursor_x, cursor_x, kind, cursor_x);
 
     return true;
+}
+
+bool text_input_delete_right(Text_Input *input) {
+    return text_input_delete_right_with_step(input, false);
+}
+
+bool text_input_delete_token_right(Text_Input *input) {
+    return text_input_delete_right_with_step(input, true);
 }
 
 bool text_input_delete_all(Text_Input *input) {

@@ -49,31 +49,17 @@ int find_previous_token_index(String line, int byte_index) {
 
         if (target_class != TOKEN_CLASS_WHITESPACE) {
             if (target_class == TOKEN_CLASS_DELIMITER) {
-                index = previous_start;
-            } else {
-                index = previous_start;
-
-                while (index > 0) {
-                    int candidate_start = utf8_step_codepoint_backward(line, index);
-
-                    if (classify_token_at(line, candidate_start) != target_class) break;
-
-                    index = candidate_start;
-                }
+                return previous_start;
             }
 
-            int scan = index;
+            index = previous_start;
 
-            while (scan > 0) {
-                int candidate_start = utf8_step_codepoint_backward(line, scan);
+            while (index > 0) {
+                int candidate_start = utf8_step_codepoint_backward(line, index);
 
-                if (classify_token_at(line, candidate_start) != TOKEN_CLASS_WHITESPACE) break;
+                if (classify_token_at(line, candidate_start) != target_class) break;
 
-                scan = candidate_start;
-            }
-
-            if (scan > 0 && index - scan == 1 && line.data[scan] == ' ') {
-                index = scan;
+                index = candidate_start;
             }
 
             return index;
@@ -99,21 +85,11 @@ int find_next_token_index(String line, int byte_index) {
 
         if (target_class != TOKEN_CLASS_WHITESPACE) {
             if (target_class == TOKEN_CLASS_DELIMITER) {
+                return index + utf8_character_byte_count(line, index);
+            }
+
+            while (index < line.count && classify_token_at(line, index) == target_class) {
                 index += utf8_character_byte_count(line, index);
-            } else {
-                while (index < line.count && classify_token_at(line, index) == target_class) {
-                    index += utf8_character_byte_count(line, index);
-                }
-            }
-
-            int scan = index;
-
-            while (scan < line.count && classify_token_at(line, scan) == TOKEN_CLASS_WHITESPACE) {
-                scan += utf8_character_byte_count(line, scan);
-            }
-
-            if (scan < line.count && scan - index == 1 && line.data[index] == ' ') {
-                index = scan;
             }
 
             return index;

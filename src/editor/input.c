@@ -229,6 +229,11 @@ bool process_text_input_key(Text_Input *input, int key, bool allow_tab, bool *ou
                 handled      = true;
                 break;
 
+            case ACTION_DELETE_TOKEN_RIGHT:
+                text_changed = text_input_delete_token_right(input);
+                handled      = true;
+                break;
+
             case ACTION_DELETE_LINE:
                 text_changed = text_input_delete_all(input);
                 handled      = true;
